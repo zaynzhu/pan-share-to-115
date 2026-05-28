@@ -65,19 +65,7 @@ class Pan123Client:
                 name = str(entry.get("FileName") or entry.get("fileName") or entry.get("name") or "")
                 size = int(entry.get("Size") or entry.get("size") or 0)
                 is_folder = bool(entry.get("IsFolder") or entry.get("isFolder") or entry.get("type") == 1)
-                s3_key_flag = entry.get("S3KeyFlag") or entry.get("s3KeyFlag")
-                download_url = None
-                try:
-                    if file_id:
-                        info = self.get_download_info(share_key, file_id, s3_key_flag=s3_key_flag)
-                        download_url = (
-                            info.get("data", {}).get("DownloadUrl")
-                            or info.get("data", {}).get("downloadUrl")
-                            or info.get("DownloadUrl")
-                            or info.get("downloadUrl")
-                        )
-                except Exception:
-                    download_url = None
+                extra = {**entry, "_share_key": share_key}
                 items.append(
                     ShareFile(
                         name=name,
@@ -87,8 +75,8 @@ class Pan123Client:
                         sha1=hashes["sha1"],
                         head_sha1=hashes["head_sha1"],
                         md5=hashes["md5"] or entry.get("Etag") or entry.get("etag"),
-                        download_url=download_url,
-                        extra=entry,
+                        download_url=None,
+                        extra=extra,
                     )
                 )
             has_more = data.get("data", {}).get("HasNext") or data.get("data", {}).get("hasNext")
@@ -96,3 +84,19 @@ class Pan123Client:
                 break
             page += 1
         return items
+
+    def resolve_download_url(self, item: ShareFile) -> Optional[str]:
+        share_key = item.extra.get("_share_key")
+        s3_key_flag = item.extra.get("S3KeyFlag") or item.extra.get("s3KeyFlag")
+        if not share_key or not item.file_id:
+            return None
+        try:
+            info = self.get_download_info(share_key, item.file_id, s3_key_flag=s3_key_flag)
+            return (
+                info.get("data", {}).get("DownloadUrl")
+                or info.get("data", {}).get("downloadUrl")
+                or info.get("DownloadUrl")
+                or info.get("downloadUrl")
+            )
+        except Exception:
+            return None

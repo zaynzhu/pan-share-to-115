@@ -1,9 +1,24 @@
 from __future__ import annotations
 
-import inspect
+import logging
+from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
 
 from p115client import P115Client
+
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class UploadResult:
+    reused: bool = False
+    uploaded: bool = False
+    error: str = ""
+
+    @property
+    def ok(self) -> bool:
+        return self.reused or self.uploaded
 
 
 def build_client(cookie: str) -> P115Client:
@@ -12,32 +27,20 @@ def build_client(cookie: str) -> P115Client:
     return P115Client(cookie)
 
 
-def _extract_reuse(result: Any) -> bool:
-    if isinstance(result, dict):
-        for key in ("reuse", "is_reuse", "reused", "exists"):
-            if key in result:
-                return bool(result.get(key))
-        data = result.get("data") or {}
-        for key in ("reuse", "is_reuse", "reused", "exists"):
-            if key in data:
-                return bool(data.get(key))
-    if hasattr(result, "reuse"):
-        return bool(getattr(result, "reuse"))
-    return False
-
-
-def _call_with_signature(fn, args: Dict[str, Any]) -> Any:
-    sig = inspect.signature(fn)
-    kwargs: Dict[str, Any] = {}
-    for name, param in sig.parameters.items():
-        if name in args and args[name] is not None:
-            kwargs[name] = args[name]
-        elif param.default is inspect._empty and name in args and args[name] is None:
-            kwargs[name] = args[name]
-    try:
-        return fn(**kwargs)
-    except TypeError:
-        return None
+def _check_response(result: dict) -> tuple[bool, str]:
+    if result.get("error"):
+        return False, str(result.get("error"))
+    status = result.get("status")
+    if status == 2:
+        return True, ""
+    if status == 1:
+        return True, ""
+    if result.get("reuse"):
+        return True, ""
+    data = result.get("data") or {}
+    if isinstance(data, dict) and data.get("status") == 2:
+        return True, ""
+    return False, str(result.get("error_msg") or result.get("message") or "unknown error")
 
 
 def upload_init_fast(
@@ -47,45 +50,50 @@ def upload_init_fast(
     file_name: str,
     parent_id: str,
     head_sha1: Optional[str],
-) -> bool:
-    args = {
-        "filesha1": file_sha1,
-        "file_sha1": file_sha1,
-        "sha1": file_sha1,
-        "filesize": file_size,
-        "file_size": file_size,
-        "size": file_size,
-        "filename": file_name,
-        "file_name": file_name,
-        "name": file_name,
-        "parent_id": parent_id,
-        "cid": parent_id,
-        "file_sha1_1k": head_sha1,
-        "sha1_1k": head_sha1,
-        "head_sha1": head_sha1,
-    }
+) -> UploadResult:
+    try:
+        result = client.upload_init({
+            "filesha1": file_sha1,
+            "filesize": file_size,
+            "filename": file_name,
+            "target": "U_1_" + str(parent_id),
+            "fileid": file_sha1,
+        })
+        ok, err = _check_response(result)
+        if ok:
+            return UploadResult(reused=True)
+        return UploadResult(error=err)
+    except Exception as exc:
+        logger.debug("upload_init failed: %s", exc)
+        return UploadResult(error=str(exc))
 
-    if hasattr(client, "upload_init"):
-        result = _call_with_signature(client.upload_init, args)
-        if result is not None:
-            return _extract_reuse(result)
 
-    if hasattr(client, "tool") and hasattr(client.tool, "upload_init"):
-        result = _call_with_signature(client.tool.upload_init, args)
-        if result is not None:
-            return _extract_reuse(result)
+def upload_file(
+    client: P115Client,
+    file_data: bytes,
+    file_name: str,
+    file_size: int,
+    parent_id: str,
+    sha1: str,
+    head_sha1: Optional[str] = None,
+) -> UploadResult:
+    result = upload_init_fast(client, sha1, file_size, file_name, parent_id, head_sha1)
+    if result.ok:
+        return result
 
     try:
-        from p115client.tool.upload import upload_init as upload_init_fn
-
-        sig = inspect.signature(upload_init_fn)
-        call_args: Dict[str, Any] = {}
-        for name in sig.parameters:
-            if name == "client":
-                call_args[name] = client
-            elif name in args and args[name] is not None:
-                call_args[name] = args[name]
-        result = upload_init_fn(**call_args)
-        return _extract_reuse(result)
-    except Exception:
-        return False
+        resp = client.upload_file(
+            file=file_data,
+            pid=parent_id,
+            filename=file_name,
+            filesha1=sha1,
+            filesize=file_size,
+            endpoint="https://oss-cn-shenzhen.aliyuncs.com",
+        )
+        ok, err = _check_response(resp)
+        if ok:
+            return UploadResult(uploaded=True)
+        return UploadResult(error=err)
+    except Exception as exc:
+        logger.error("upload_file failed for %s: %s", file_name, exc)
+        return UploadResult(error=str(exc))

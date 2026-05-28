@@ -19,6 +19,9 @@ class Settings(BaseSettings):
         alias="USER_AGENT",
     )
     download_timeout: int = Field(default=300, alias="DOWNLOAD_TIMEOUT")
+    api_key: str = Field(default="", alias="API_KEY")
+    upload_delay: float = Field(default=5.0, alias="UPLOAD_DELAY")
+    max_file_size: int = Field(default=0, alias="MAX_FILE_SIZE")
 
     class Config:
         env_file = ".env"
